@@ -1,0 +1,23 @@
+[0.405s] Invoking command in '/home/posedetection/franka_marker_tracker': DEBUGINFOD_URLS=https://debuginfod.ubuntu.com PYTHONPATH=/home/posedetection/franka_marker_tracker/build/franka_marker_tracker/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/posedetection/franka_marker_tracker/install/franka_marker_tracker/lib/python3.12/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py egg_info --egg-base build/franka_marker_tracker build --build-base /home/posedetection/franka_marker_tracker/build/franka_marker_tracker/build install --record /home/posedetection/franka_marker_tracker/build/franka_marker_tracker/install.log --single-version-externally-managed install_data
+[0.537s] running egg_info
+[0.546s] writing build/franka_marker_tracker/franka_marker_tracker.egg-info/PKG-INFO
+[0.546s] writing dependency_links to build/franka_marker_tracker/franka_marker_tracker.egg-info/dependency_links.txt
+[0.546s] writing entry points to build/franka_marker_tracker/franka_marker_tracker.egg-info/entry_points.txt
+[0.546s] writing requirements to build/franka_marker_tracker/franka_marker_tracker.egg-info/requires.txt
+[0.546s] writing top-level names to build/franka_marker_tracker/franka_marker_tracker.egg-info/top_level.txt
+[0.567s] reading manifest file 'build/franka_marker_tracker/franka_marker_tracker.egg-info/SOURCES.txt'
+[0.567s] writing manifest file 'build/franka_marker_tracker/franka_marker_tracker.egg-info/SOURCES.txt'
+[0.568s] running build
+[0.568s] running build_py
+[0.568s] running install
+[0.571s] running install_lib
+[0.581s] running install_data
+[0.581s] running install_egg_info
+[0.591s] removing '/home/posedetection/franka_marker_tracker/install/franka_marker_tracker/lib/python3.12/site-packages/franka_marker_tracker-0.0.0-py3.12.egg-info' (and everything under it)
+[0.591s] Copying build/franka_marker_tracker/franka_marker_tracker.egg-info to /home/posedetection/franka_marker_tracker/install/franka_marker_tracker/lib/python3.12/site-packages/franka_marker_tracker-0.0.0-py3.12.egg-info
+[0.592s] running install_scripts
+[0.658s] Installing aruco_tracker script to /home/posedetection/franka_marker_tracker/install/franka_marker_tracker/lib/franka_marker_tracker
+[0.658s] Installing camera_publisher script to /home/posedetection/franka_marker_tracker/install/franka_marker_tracker/lib/franka_marker_tracker
+[0.658s] Installing object_servo_bridge script to /home/posedetection/franka_marker_tracker/install/franka_marker_tracker/lib/franka_marker_tracker
+[0.658s] writing list of installed files to '/home/posedetection/franka_marker_tracker/build/franka_marker_tracker/install.log'
+[0.672s] Invoked command in '/home/posedetection/franka_marker_tracker' returned '0': DEBUGINFOD_URLS=https://debuginfod.ubuntu.com PYTHONPATH=/home/posedetection/franka_marker_tracker/build/franka_marker_tracker/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/posedetection/franka_marker_tracker/install/franka_marker_tracker/lib/python3.12/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py egg_info --egg-base build/franka_marker_tracker build --build-base /home/posedetection/franka_marker_tracker/build/franka_marker_tracker/build install --record /home/posedetection/franka_marker_tracker/build/franka_marker_tracker/install.log --single-version-externally-managed install_data
