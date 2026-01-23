@@ -58,6 +58,40 @@ def quat_to_rotmat(q):
     ], dtype=float)
 
 
+def wrap_to_pi(a):
+    while a > math.pi:
+        a -= 2.0 * math.pi
+    while a < -math.pi:
+        a += 2.0 * math.pi
+    return a
+
+
+def ema_angle(prev, new, alpha):
+    if prev is None:
+        return new
+    delta = wrap_to_pi(new - prev)
+    return wrap_to_pi(prev + alpha * delta)
+
+
+def quat_to_rpy(q):
+    # roll (X), pitch (Y), yaw (Z)
+    x, y, z, w = q
+    sinr_cosp = 2.0 * (w * x + y * z)
+    cosr_cosp = 1.0 - 2.0 * (x * x + y * y)
+    roll = math.atan2(sinr_cosp, cosr_cosp)
+
+    sinp = 2.0 * (w * y - z * x)
+    if abs(sinp) >= 1.0:
+        pitch = math.copysign(math.pi / 2.0, sinp)
+    else:
+        pitch = math.asin(sinp)
+
+    siny_cosp = 2.0 * (w * z + x * y)
+    cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
+    yaw = math.atan2(siny_cosp, cosy_cosp)
+    return roll, pitch, yaw
+
+
 class ObjectServoBridge(Node):
     """
     Converts tracked object pose into TwistStamped commands for MoveIt Servo.
@@ -80,6 +114,7 @@ class ObjectServoBridge(Node):
         self.use_depth_control = bool(self.declare_parameter("use_depth_control", True).value)
         self.depth_axis = self.declare_parameter("depth_axis", "camera").value  # "camera" or "base"
         self.enable_yaw = bool(self.declare_parameter("enable_yaw", True).value)
+        self.enable_roll_pitch = bool(self.declare_parameter("enable_roll_pitch", True).value)
         self.yaw_offset_rad = float(self.declare_parameter("yaw_offset_rad", 0.0).value)
 
         # Targets
@@ -89,13 +124,31 @@ class ObjectServoBridge(Node):
         self.k_xy = float(self.declare_parameter("k_xy", 0.6).value)
         self.k_depth = float(self.declare_parameter("k_depth", 0.6).value)
         self.k_yaw = float(self.declare_parameter("k_yaw", 0.7).value)
+        self.k_roll = float(self.declare_parameter("k_roll", 0.7).value)
+        self.k_pitch = float(self.declare_parameter("k_pitch", 0.7).value)
 
         self.max_lin = float(self.declare_parameter("max_lin", 0.03).value)
         self.max_ang = float(self.declare_parameter("max_ang", 0.10).value)
+        self.roll_pitch_deadband = float(self.declare_parameter("roll_pitch_deadband", 0.03).value)
+        self.yaw_deadband = float(self.declare_parameter("yaw_deadband", 0.03).value)
+        self.roll_offset_rad = float(self.declare_parameter("roll_offset_rad", 0.0).value)
+        self.pitch_offset_rad = float(self.declare_parameter("pitch_offset_rad", 0.0).value)
 
         # Filters
         self.alpha_pos = float(self.declare_parameter("alpha_pos", 0.25).value)
         self.alpha_depth = float(self.declare_parameter("alpha_depth", 0.25).value)
+        self.alpha_rot = float(self.declare_parameter("alpha_rot", 0.15).value)
+        self.roll_pitch_gate_xy = float(self.declare_parameter("roll_pitch_gate_xy", 0.05).value)
+        self.roll_pitch_gate_depth = float(self.declare_parameter("roll_pitch_gate_depth", 0.05).value)
+        self.tilt_threshold_rad = float(self.declare_parameter("tilt_threshold_rad", 0.10).value)
+        self.log_state_period_s = float(self.declare_parameter("log_state_period_s", 0.5).value)
+        self.yaw_lock_deadband = float(self.declare_parameter("yaw_lock_deadband", 0.05).value)
+        self.yaw_lock_hold_s = float(self.declare_parameter("yaw_lock_hold_s", 0.5).value)
+        self.yaw_track_hold = bool(self.declare_parameter("yaw_track_hold", True).value)
+        self.yaw_update_thresh_rad = float(self.declare_parameter("yaw_update_thresh_rad", 0.12).value)
+        self.min_depth_m = float(self.declare_parameter("min_depth_m", 0.10).value)
+        self.max_depth_m = float(self.declare_parameter("max_depth_m", 2.00).value)
+        self.max_depth_jump = float(self.declare_parameter("max_depth_jump", 0.20).value)
 
         # State machine
         self.lost_timeout_s = float(self.declare_parameter("lost_timeout_s", 0.30).value)
@@ -129,10 +182,16 @@ class ObjectServoBridge(Node):
         self.last_pose_time = None
         self.filtered_p_m = None
         self.filtered_depth = None
+        self.filtered_rpy_m = None
+        self.last_raw_depth = None
         self.stable_count = 0
         self.state = "IDLE"
         self.track_start_time = None
         self.pose_scale = float(self.declare_parameter("pose_scale", 0.001).value)
+        self.last_log_time = 0.0
+        self.yaw_lock_ref = None
+        self.yaw_lock_since = None
+        self.yaw_ref = None
 
         self.get_logger().info(
             "ObjectServoBridge ready.\n"
@@ -257,6 +316,10 @@ class ObjectServoBridge(Node):
             self.stable_count = 0
             self.filtered_p_m = None
             self.filtered_depth = None
+            self.filtered_rpy_m = None
+            self.yaw_lock_ref = None
+            self.yaw_lock_since = None
+            self.yaw_ref = None
             self.publish_zero()
             return
 
@@ -294,6 +357,9 @@ class ObjectServoBridge(Node):
 
         depth = None
         z_axis_base = None
+        q_mc = None
+        R_mc = None
+        tilt_angle = 0.0
 
         if self.use_depth_control:
             if self.depth_axis == "camera":
@@ -302,12 +368,20 @@ class ObjectServoBridge(Node):
                     self.publish_zero()
                     return
 
-                p_mc, _ = self._transform_pose(camera_frame, self.latest_pose)
+                p_mc, q_mc = self._transform_pose(camera_frame, self.latest_pose)
                 if p_mc is None:
                     self.publish_zero()
                     return
 
                 depth = float(p_mc[2])
+                if depth <= 0.0 or depth < self.min_depth_m or depth > self.max_depth_m:
+                    self.publish_zero()
+                    return
+                if self.last_raw_depth is not None:
+                    if abs(depth - self.last_raw_depth) > self.max_depth_jump:
+                        self.publish_zero()
+                        return
+                self.last_raw_depth = depth
 
                 try:
                     T_bc = self._lookup(self.base_frame, camera_frame)
@@ -324,8 +398,25 @@ class ObjectServoBridge(Node):
 
                 R_bc = quat_to_rotmat(q_bc)
                 z_axis_base = R_bc @ np.array([0.0, 0.0, 1.0], dtype=float)
+                if q_mc is not None:
+                    R_mc = quat_to_rotmat(q_mc)
             else:
                 depth = float(p_bm[2] - p_e[2])
+        else:
+            camera_frame = self.camera_frame_override or self.latest_pose.header.frame_id
+            if camera_frame:
+                _, q_mc = self._transform_pose(camera_frame, self.latest_pose)
+                if q_mc is not None:
+                    R_mc = quat_to_rotmat(q_mc)
+
+        if q_mc is not None and R_mc is not None:
+            # Ensure marker normal points toward camera (avoid 180-deg flip ambiguity)
+            if R_mc[2, 2] < 0.0:
+                q_flip = np.array([1.0, 0.0, 0.0, 0.0], dtype=float)  # 180 deg about X
+                q_mc = quat_norm(quat_mul(q_mc, q_flip))
+                R_mc = quat_to_rotmat(q_mc)
+            tilt_cos = clamp(float(R_mc[2, 2]), -1.0, 1.0)
+            tilt_angle = math.acos(tilt_cos)
 
         if self.filtered_p_m is None:
             self.filtered_p_m = p_bm
@@ -344,6 +435,7 @@ class ObjectServoBridge(Node):
             if self.stable_count >= self.stable_frames_needed:
                 self.state = "TRACK"
                 self.track_start_time = now
+                self.yaw_ref = None
             else:
                 self.publish_zero()
                 return
@@ -357,8 +449,8 @@ class ObjectServoBridge(Node):
 
         v = np.array([0.0, 0.0, 0.0], dtype=float)
 
+        e_xy = p_target - p_e
         if self.track_xy:
-            e_xy = p_target - p_e
             v[0] += self.k_xy * e_xy[0]
             v[1] += self.k_xy * e_xy[1]
 
@@ -375,24 +467,83 @@ class ObjectServoBridge(Node):
                     return
                 e_depth = self.filtered_depth - self.desired_distance
                 v[2] += self.k_depth * e_depth
+        else:
+            e_depth = 0.0
 
         v = clamp_norm(v, self.max_lin)
 
+        wx = 0.0
+        wy = 0.0
         wz = 0.0
+        r_m, p_m, y_m = quat_to_rpy(q_bm)
+        r_m = wrap_to_pi(r_m + self.roll_offset_rad)
+        p_m = wrap_to_pi(p_m + self.pitch_offset_rad)
+        y_m = wrap_to_pi(y_m + self.yaw_offset_rad)
+
+        if self.filtered_rpy_m is None:
+            self.filtered_rpy_m = np.array([r_m, p_m, y_m], dtype=float)
+        else:
+            self.filtered_rpy_m[0] = ema_angle(self.filtered_rpy_m[0], r_m, self.alpha_rot)
+            self.filtered_rpy_m[1] = ema_angle(self.filtered_rpy_m[1], p_m, self.alpha_rot)
+            self.filtered_rpy_m[2] = ema_angle(self.filtered_rpy_m[2], y_m, self.alpha_rot)
+        r_m, p_m, y_m = self.filtered_rpy_m.tolist()
+
+        r_e, p_e, y_e = quat_to_rpy(q_e)
+        roll_err = wrap_to_pi(r_m - r_e)
+        pitch_err = wrap_to_pi(p_m - p_e)
+        yaw_err = wrap_to_pi(y_m - y_e)
+
+        allow_roll_pitch = self.enable_roll_pitch
+        if self.roll_pitch_gate_xy > 1e-6:
+            if float(np.linalg.norm(e_xy[:2])) > self.roll_pitch_gate_xy:
+                allow_roll_pitch = False
+        if self.use_depth_control and self.roll_pitch_gate_depth > 1e-6:
+            if abs(e_depth) > self.roll_pitch_gate_depth:
+                allow_roll_pitch = False
+        if self.tilt_threshold_rad > 1e-6:
+            if q_mc is None or R_mc is None or tilt_angle < self.tilt_threshold_rad:
+                allow_roll_pitch = False
+
+        if allow_roll_pitch:
+            if abs(roll_err) < self.roll_pitch_deadband:
+                roll_err = 0.0
+            if abs(pitch_err) < self.roll_pitch_deadband:
+                pitch_err = 0.0
+            wx = clamp(self.k_roll * roll_err, -self.max_ang, self.max_ang)
+            wy = clamp(self.k_pitch * pitch_err, -self.max_ang, self.max_ang)
+
         if self.enable_yaw:
-            yaw_m = quat_to_yaw(q_bm)
-            yaw_m += self.yaw_offset_rad
-            yaw_e = quat_to_yaw(q_e)
-            yaw_err = yaw_m - yaw_e
-            while yaw_err > math.pi:
-                yaw_err -= 2.0 * math.pi
-            while yaw_err < -math.pi:
-                yaw_err += 2.0 * math.pi
+            if self.yaw_track_hold:
+                if self.yaw_ref is None:
+                    self.yaw_ref = y_m
+                else:
+                    if abs(wrap_to_pi(y_m - self.yaw_ref)) >= self.yaw_update_thresh_rad:
+                        self.yaw_ref = y_m
+                yaw_err = wrap_to_pi(self.yaw_ref - y_e)
+
+            if self.yaw_lock_deadband > 1e-6:
+                if abs(yaw_err) <= self.yaw_lock_deadband:
+                    if self.yaw_lock_since is None:
+                        self.yaw_lock_since = now
+                    elif (now - self.yaw_lock_since) >= self.yaw_lock_hold_s:
+                        if self.yaw_lock_ref is None:
+                            self.yaw_lock_ref = y_e
+                else:
+                    self.yaw_lock_since = None
+                    self.yaw_lock_ref = None
+
+            if self.yaw_lock_ref is not None:
+                yaw_err = wrap_to_pi(self.yaw_lock_ref - y_e)
+
+            if abs(yaw_err) < self.yaw_deadband:
+                yaw_err = 0.0
             wz = clamp(self.k_yaw * yaw_err, -self.max_ang, self.max_ang)
 
         if self.track_start_time is not None and self.ramp_time_s > 1e-6:
             s = clamp((now - self.track_start_time) / self.ramp_time_s, 0.0, 1.0)
             v *= s
+            wx *= s
+            wy *= s
             wz *= s
 
         msg = TwistStamped()
@@ -403,11 +554,27 @@ class ObjectServoBridge(Node):
         msg.twist.linear.y = float(v[1])
         msg.twist.linear.z = float(v[2])
 
-        msg.twist.angular.x = 0.0
-        msg.twist.angular.y = 0.0
+        msg.twist.angular.x = float(wx)
+        msg.twist.angular.y = float(wy)
         msg.twist.angular.z = float(wz)
 
         self.pub.publish(msg)
+
+        if self.log_state_period_s > 1e-6 and (now - self.last_log_time) >= self.log_state_period_s:
+            self.last_log_time = now
+            self.get_logger().info(
+                "state=%s e_xy=%.3f e_depth=%.3f roll=%.3f pitch=%.3f yaw=%.3f tilt=%.3f allow_rp=%s"
+                % (
+                    self.state,
+                    float(np.linalg.norm(e_xy[:2])),
+                    float(e_depth),
+                    float(roll_err),
+                    float(pitch_err),
+                    float(yaw_err),
+                    float(tilt_angle),
+                    str(allow_roll_pitch),
+                )
+            )
 
 
 def main(args=None):
