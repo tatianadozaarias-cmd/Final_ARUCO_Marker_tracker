@@ -1,4 +1,4 @@
-# Final_ARUCO_Marker_tracker
+# Final_tracker
 
 ## Project Overview
 
@@ -172,21 +172,21 @@ unsafe joint-level motion
 Usage
 1. Source ROS 2 and workspace
 bash
-Copiar código
+copy code
 source /opt/ros/jazzy/setup.bash
 source ~/franka_ws/install/setup.bash
 2. Start MoveIt + Servo (single instance)
 bash
-Copiar código
+copy code
 ros2 launch mul_franka_launch franka_moveit_camera.launch.py
 3. Switch Servo to twist mode
 bash
-Copiar código
+copy code
 ros2 service call /servo_node/switch_command_type \
 moveit_msgs/srv/ServoCommandType "{command_type: 1}"
 4. Run ArUco tracker
 bash
-Copiar código
+copy code
 ros2 run franka_marker_tracker aruco_tracker \
   --ros-args \
   -p image_topic:=/camera/color/image_raw/compressed \
@@ -194,7 +194,7 @@ ros2 run franka_marker_tracker aruco_tracker \
   -p marker_size:=0.15
 5. Run the servo bridge
 bash
-Copiar código
+copy code
 ros2 run franka_marker_tracker aruco_servo_bridge_v2 \
   --ros-args \
   -p desired_distance:=0.50
