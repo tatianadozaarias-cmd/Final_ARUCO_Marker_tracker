@@ -1,217 +1,287 @@
 # Final_tracker
 
-## Project Overview
+Overview
 
-This project implements a **vision-based Cartesian tracking system**
-for a **Franka Emika Panda robot** using **RGB-D perception** and
-**MoveIt Servo**.
+This repository contains the servoing and control layer for a Franka Emika Panda robot that is able to track and follow visual targets in real time using MoveIt Servo.
 
-The system enables the robot end-effector to:
-- detect visual targets (ArUco markers or known objects),
-- estimate their 6D pose relative to the camera,
-- and continuously track them in real time using **Cartesian velocity commands**.
+Two tracking pipelines are supported:
 
-The solution works both in **simulation** and on the **real robot**
-and avoids direct joint-level control for safety and stability.
+ArUco marker tracking (camera → ArUco → robot)
 
----
+Object pose tracking (external detector → robot), e.g. LINEMOD
 
-## Problem Statement
+Important:
+This repository does not implement object detection itself (e.g. LINEMOD, template matching, 3D model fitting).
 
-Tracking a visual target with a robotic manipulator is challenging because:
+Problem Statement
 
-- vision-based pose estimation is noisy,
-- object orientation can be ambiguous,
-- direct joint control is unsafe for reactive tasks,
-- and naive position control easily leads to oscillations or singularities.
+Robots often need to react continuously to visual information (e.g. follow an object, align with a marker, keep a distance).
+Classical motion planning (MoveIt planning) is not ideal for this, because it is:
 
-The goal of this project is to design a **safe, stable and reactive**
-tracking pipeline that:
-- uses perception directly,
-- works in Cartesian space,
-- integrates cleanly with MoveIt Servo,
-- and remains robust under real-world conditions.
+Discrete
 
----
+Slow to replan
 
-## System Architecture
+Not reactive to continuous pose updates
 
-The system is composed of three main layers:
+This project solves the problem by:
 
-1. **Perception**
-2. **Cartesian Servo Bridge**
-3. **Execution (MoveIt Servo + Robot)**
+Using visual tracking (ArUco or object pose)
 
-### High-level data flow
+Converting poses into Cartesian velocity commands
 
-RGB-D Camera
-│
-▼
-aruco_tracker / object_tracker
-(PoseStamped / PoseArray)
-│
-▼
-aruco_servo_bridge_v2 / object_servo_bridge
-(TwistStamped)
-│
-▼
-/servo_node/delta_twist_cmds
-│
-▼
-MoveIt Servo
-│
-▼
-Franka Panda Robot
+Executing motion through MoveIt Servo, which guarantees:
 
-markdown
-Copiar código
+Collision checking
 
----
+Joint limit enforcement
 
-## Perception Nodes
+Singularity handling
 
-### ArUco Tracker
+System Architecture (High Level)
+Camera
+  │
+  ▼
+[ ArUco Tracker ] OR [ Object Detection Node (external) ]
+  │
+  ▼
+Pose (PoseStamped / PoseArray)
+  │
+  ▼
+[ Servo Bridge (this repo) ]
+  │
+  ▼
+TwistStamped (/servo_node/delta_twist_cmds)
+  │
+  ▼
+[ MoveIt Servo ]
+  │
+  ▼
+Franka Robot
 
-**File:** `franka_marker_tracker/aruco_tracker.py`
+Nodes in This Repository
+1️. aruco_tracker.py
 
-This node detects ArUco markers in the RGB image stream using OpenCV
-and estimates their **6D pose**.
+Purpose
+Detects ArUco markers in the camera image and estimates their 6D pose.
 
-- **Input:**
-  - RGB image
-  - Camera info
-- **Output topic:**
-  - `/aruco_pose`
-  - Type: `geometry_msgs/PoseStamped`
-- **Reference frame:**
-  - `camera_color_optical_frame`
+Input
 
-The pose contains:
-- translation (`tvec`)
-- orientation (quaternion)
+RGB image
 
----
+Camera intrinsics
 
-## Cartesian Servo Bridge (ArUco)
+Output
 
-### ArUco Servo Bridge v2
+/aruco_pose (geometry_msgs/PoseStamped)
 
-**File:** `franka_marker_tracker/aruco_servo_bridge_v2`
+Position: tvec
 
-This node converts the detected ArUco pose into **Cartesian velocity commands**
-for MoveIt Servo.
+Orientation: quaternion
 
-Key design choices:
-- Control is **geometric**, not joint-based
-- Commands are velocity-based (`TwistStamped`)
-- Uses **TF transformations** to work in the robot base frame
-- Includes safety mechanisms and filters
+Frame: camera_color_optical_frame
 
-### Core functionality
-- Transforms marker pose from camera frame to robot base frame
-- Computes Cartesian errors between marker and end-effector
-- Applies proportional control (P control)
-- Publishes velocity commands to MoveIt Servo
+Logic
 
----
+Detect ArUco corners using OpenCV
 
-## Orientation Ambiguity Fix (Key Contribution)
+Estimate pose using solvePnP
 
-A critical issue encountered was **orientation ambiguity** when the ArUco
-marker lies flat on a table.
+Convert rotation matrix → quaternion
 
-Symptoms:
-- roll and pitch ≈ 2.4 rad
-- unstable behavior despite correct position tracking
+Publish pose relative to the camera frame
 
-### Solution
+This node provides pure perception, no robot logic.
 
-The marker normal is **forced to face the camera** by applying a 180° flip
-when needed:
+2️. aruco_servo_bridge_v2.py
 
-```python
+Purpose
+Convert the ArUco pose into safe Cartesian velocity commands for the robot.
+
+Key idea
+
+Do not plan positions — control velocities in Cartesian space.
+
+Subscribes to
+
+/aruco_pose (PoseStamped)
+
+Publishes
+
+/servo_node/delta_twist_cmds (TwistStamped)
+
+Core steps
+
+Transform ArUco pose from camera frame → robot base frame (TF)
+
+Compute geometric error:
+
+Position error (x, y, z)
+
+Orientation error (yaw, optionally roll & pitch)
+
+Apply P control:
+
+v = K * error
+
+
+Apply filters, deadbands, and saturations
+
+Publish TwistStamped to MoveIt Servo
+
+3️. object_servo_bridge.py
+
+Purpose
+Same concept as the ArUco bridge, but generalized for object pose tracking.
+
+Important distinction
+
+Object detection is external (e.g. LINEMOD)
+
+This node only consumes object poses
+
+Subscribes to
+
+/linemod/poses (PoseArray)
+
+Publishes
+
+/servo_node/delta_twist_cmds (TwistStamped)
+
+Additional features
+
+Selection of object pose (by index or closest)
+
+Depth-based distance control
+
+Orientation alignment (yaw, pitch, roll)
+
+Filtering and stability gating
+
+IDLE / TRACK state machine
+
+Why MoveIt Servo (and not a custom controller)?
+
+MoveIt Servo provides:
+
+Collision checking
+
+Joint limits
+
+Singularity avoidance
+
+Smooth execution
+
+This project does not create a new servo controller.
+Instead, it feeds Cartesian velocity commands into the existing Servo node.
+
+ This is why no additional servo node is launched
+ This is why /servo_node/switch_command_type must be set to TWIST
+
+Key Technical Concepts
+TF Transformations
+
+Poses are initially expressed in the camera frame
+
+The robot operates in the base frame
+
+TF is used to transform:
+
+camera → base → end-effector
+
+
+This allows consistent geometric error computation.
+
+Geometric vs Joint Control
+
+This project uses geometric control, not joint-space control.
+
+Errors are computed in Cartesian space
+
+Servo converts them internally to joint motion
+
+This makes the system:
+
+Sensor-driven
+
+Reactive
+
+Independent of robot kinematics details
+
+Control Law (P Control)
+
+For translation:
+
+v = K_pos * (p_target − p_ee)
+
+
+For orientation:
+
+ω = K_rot * angle_error
+
+
+No integral or derivative terms are used to keep behavior predictable.
+
+Filters and Stability Measures
+
+To prevent oscillations and drift:
+
+EMA filters (position & orientation)
+
+Deadbands (ignore tiny errors)
+
+Velocity saturation
+
+Ramp-in on tracking start
+
+IDLE / TRACK state machine
+
+Roll/pitch gating based on depth & XY error
+
+ArUco Orientation Flip Fix (Critical)
+
+ArUco markers have an orientation ambiguity when flat.
+
+Problem:
+
+Marker appears flipped
+
+Roll/pitch ≈ π radians
+
+Causes unstable behavior
+
+Solution:
+
 R_mc = quat_to_rotmat(q_mc)
-if R_mc[2, 2] < 0.0:
-    q_flip = [1, 0, 0, 0]  # 180° rotation around X
+if R_mc[2,2] < 0.0:
+    q_flip = [1, 0, 0, 0]  # 180° rotation
     q_mc = quat_mul(q_mc, q_flip)
-This resolves the ambiguity and stabilizes roll/pitch alignment.
 
-Object Servo Bridge
-File: franka_marker_tracker/object_servo_bridge.py
 
-This node generalizes the ArUco-based servoing approach to generic object
-pose trackers (e.g. template-based detection such as LINEMOD).
-
-Differences with the ArUco bridge:
-
-Subscribes to PoseArray instead of a single pose
-
-Supports object selection strategies
-
-Reuses the same Cartesian control logic and safety filters
-
-MoveIt Servo Integration
-The system relies on MoveIt Servo for safe execution.
-
-Important design decision:
-
-No additional servo node is launched
-
-The Servo instance started by the MoveIt launch file is reused
-
-Commands are sent via /servo_node/delta_twist_cmds
-
-This avoids:
-
-duplicated controllers
-
-conflicting command sources
-
-unsafe joint-level motion
+This forces the marker normal to face the camera and stabilizes control.
 
 Usage
-1. Source ROS 2 and workspace
-bash
-copy code
+1️ Source environment
 source /opt/ros/jazzy/setup.bash
 source ~/franka_ws/install/setup.bash
-2. Start MoveIt + Servo (single instance)
-bash
-copy code
+
+2️ Launch MoveIt + Servo
 ros2 launch mul_franka_launch franka_moveit_camera.launch.py
-3. Switch Servo to twist mode
-bash
-copy code
+
+3️ Switch Servo to twist mode
 ros2 service call /servo_node/switch_command_type \
-moveit_msgs/srv/ServoCommandType "{command_type: 1}"
-4. Run ArUco tracker
-bash
-copy code
+  moveit_msgs/srv/ServoCommandType "{command_type: 1}"
+
+4️ Run ArUco tracker
 ros2 run franka_marker_tracker aruco_tracker \
   --ros-args \
   -p image_topic:=/camera/color/image_raw/compressed \
   -p camera_info_topic:=/camera/color/camera_info \
   -p marker_size:=0.15
-5. Run the servo bridge
-bash
-copy code
+
+5️ Run ArUco servo bridge
 ros2 run franka_marker_tracker aruco_servo_bridge_v2 \
-  --ros-args \
-  -p desired_distance:=0.50
-Example Results
-When running the system:
+  --ros-args -p desired_distance:=0.50
 
-The robot smoothly tracks the ArUco marker in XY
-
-Maintains a fixed distance along the camera Z axis
-
-Aligns yaw, roll and pitch with the marker orientation
-
-Remains stable under noisy detections
-
-Avoids singularities and reflex stops
-
-Notes
-2026-01-23: Fixed ArUco orientation flip ambiguity by enforcing
-marker normal consistency. This eliminated roll/pitch instability
-when the marker is flat on a surface.
+(Optional) Object servo bridge
+ros2 run franka_marker_tracker object_servo_bridge
