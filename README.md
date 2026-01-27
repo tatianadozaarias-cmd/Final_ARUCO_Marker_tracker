@@ -1,6 +1,6 @@
 # Final_tracker
 
-Overview
+### Overview
 
 This repository contains the servoing and control layer for a Franka Emika Panda robot that is able to track and follow visual targets in real time using MoveIt Servo.
 
@@ -13,7 +13,7 @@ Object pose tracking (external detector → robot), e.g. LINEMOD
 Important:
 This repository does not implement object detection itself (e.g. LINEMOD, template matching, 3D model fitting).
 
-Problem Statement
+### Problem Statement
 
 Robots often need to react continuously to visual information (e.g. follow an object, align with a marker, keep a distance).
 Classical motion planning (MoveIt planning) is not ideal for this, because it is:
@@ -59,8 +59,8 @@ TwistStamped (/servo_node/delta_twist_cmds)
   ▼
 Franka Robot
 
-Nodes in This Repository
-1️. aruco_tracker.py
+## Nodes in This Repository
+### 1️. aruco_tracker.py
 
 Purpose
 Detects ArUco markers in the camera image and estimates their 6D pose.
@@ -93,7 +93,7 @@ Publish pose relative to the camera frame
 
 This node provides pure perception, no robot logic.
 
-2️. aruco_servo_bridge_v2.py
+### 2️. aruco_servo_bridge_v2.py
 
 Purpose
 Convert the ArUco pose into safe Cartesian velocity commands for the robot.
@@ -129,7 +129,7 @@ Apply filters, deadbands, and saturations
 
 Publish TwistStamped to MoveIt Servo
 
-3️. object_servo_bridge.py
+### 3️. object_servo_bridge.py
 
 Purpose
 Same concept as the ArUco bridge, but generalized for object pose tracking.
@@ -160,7 +160,7 @@ Filtering and stability gating
 
 IDLE / TRACK state machine
 
-Why MoveIt Servo (and not a custom controller)?
+### Why MoveIt Servo (and not a custom controller)?
 
 MoveIt Servo provides:
 
@@ -178,7 +178,7 @@ Instead, it feeds Cartesian velocity commands into the existing Servo node.
  This is why no additional servo node is launched
  This is why /servo_node/switch_command_type must be set to TWIST
 
-Key Technical Concepts
+### Key Technical Concepts
 TF Transformations
 
 Poses are initially expressed in the camera frame
@@ -192,7 +192,7 @@ camera → base → end-effector
 
 This allows consistent geometric error computation.
 
-Geometric vs Joint Control
+### Geometric vs Joint Control
 
 This project uses geometric control, not joint-space control.
 
@@ -208,7 +208,7 @@ Reactive
 
 Independent of robot kinematics details
 
-Control Law (P Control)
+### Control Law (P Control)
 
 For translation:
 
@@ -222,7 +222,7 @@ For orientation:
 
 No integral or derivative terms are used to keep behavior predictable.
 
-Filters and Stability Measures
+### Filters and Stability Measures
 
 To prevent oscillations and drift:
 
@@ -238,7 +238,7 @@ IDLE / TRACK state machine
 
 Roll/pitch gating based on depth & XY error
 
-ArUco Orientation Flip Fix (Critical)
+### ArUco Orientation Flip Fix (Critical)
 
 ArUco markers have an orientation ambiguity when flat.
 
@@ -260,28 +260,28 @@ if R_mc[2,2] < 0.0:
 
 This forces the marker normal to face the camera and stabilizes control.
 
-Usage
-1️ Source environment
+### Usage
+#### 1️ Source environment
 source /opt/ros/jazzy/setup.bash
 source ~/franka_ws/install/setup.bash
 
-2️ Launch MoveIt + Servo
+#### 2️ Launch MoveIt + Servo
 ros2 launch mul_franka_launch franka_moveit_camera.launch.py
 
-3️ Switch Servo to twist mode
+#### 3️ Switch Servo to twist mode
 ros2 service call /servo_node/switch_command_type \
   moveit_msgs/srv/ServoCommandType "{command_type: 1}"
 
-4️ Run ArUco tracker
+#### 4️ Run ArUco tracker
 ros2 run franka_marker_tracker aruco_tracker \
   --ros-args \
   -p image_topic:=/camera/color/image_raw/compressed \
   -p camera_info_topic:=/camera/color/camera_info \
   -p marker_size:=0.15
 
-5️ Run ArUco servo bridge
+#### 5️ Run ArUco servo bridge
 ros2 run franka_marker_tracker aruco_servo_bridge_v2 \
   --ros-args -p desired_distance:=0.50
 
-(Optional) Object servo bridge
+#### Object servo bridge
 ros2 run franka_marker_tracker object_servo_bridge
